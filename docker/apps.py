@@ -119,11 +119,7 @@ class LiveDesktopAppWindow:
         self._refresh_visuals()
 
     def _on_input_change(self, wid: str, val: str) -> None:
-        self.session.input_values[wid] = val
-        if self.session.app_name == "invoice_pay":
-            st = self.session._read_json("state/transfers.json")
-            st["memo"] = val
-            self.session._write_json("state/transfers.json", st)
+        self.session.set_input_value(wid, val)
 
     def _poll_control(self) -> None:
         if self.control_file.is_file():
@@ -158,6 +154,14 @@ class LiveDesktopAppWindow:
                 btn.configure(text="Deploy (READY)", bg="#16a34a")
             else:
                 btn.configure(text="Deploy (FAILED)", bg="#dc2626")
+        elif self.session.app_name == "cloud_db" and "db_failover" in self.buttons:
+            btn = self.buttons["db_failover"]
+            if self.session.build_state == "pending":
+                btn.configure(text="Failover (Syncing...)", bg="#788291")
+            elif self.session.build_state == "ready":
+                btn.configure(text="Failover (READY)", bg="#16a34a")
+            else:
+                btn.configure(text="Failover (FAILED)", bg="#dc2626")
 
         if self.session.banner_text:
             self.banner_var.set(self.session.banner_text)

@@ -409,7 +409,7 @@ def run_task(
         )
         vad = vad_map[t_ms]
         has_visual_trigger = any(e["kind"] in ("state_change", "flash_on") for e in due_events)
-        mode = "COMMIT" if (vad["endpoint_reached"] or has_visual_trigger) else "PREP"
+        mode = "COMMIT" if (vad["endpoint_reached"] or has_visual_trigger or bool(sm.trace.pending_queue)) else "PREP"
 
         obs = TickObservation(
             t_ms=t_ms,

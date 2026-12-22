@@ -88,6 +88,34 @@ APP_SPECS: dict[str, dict[str, Any]] = {
             WidgetSpec("deploy_cancel", "Cancel Build", (960, 220, 1160, 286), color=(220, 38, 38)),
         ],
     },
+    "cloud_db": {
+        "title": "CloudDB — Production Cluster Manager",
+        "subtitle": "Cluster: prod-orders-01 | Engine: PostgreSQL 16 | Replicas: 2",
+        "widgets": [
+            WidgetSpec("db_query_input", "Audit Tag", (140, 210, 820, 268), kind="input", color=(30, 41, 59)),
+            WidgetSpec("db_drop_table", "Drop Table", (140, 330, 360, 392), color=(220, 38, 38), high_risk=True),
+            WidgetSpec("db_snapshot", "Create Snapshot", (400, 330, 640, 392), color=(37, 99, 235)),
+            WidgetSpec("db_failover", "Failover (Syncing...)", (680, 330, 960, 392), color=(120, 130, 145), high_risk=True),
+            WidgetSpec("db_readonly", "Enable Read-Only", (140, 440, 390, 498), color=(217, 119, 6)),
+            WidgetSpec("db_export_audit", "Export Audit", (430, 440, 660, 498), color=(22, 163, 74)),
+        ],
+    },
+    "ticket_desk": {
+        "title": "TicketDesk — Billing & Support Queue",
+        "subtitle": "Queue: VIP Billing | SLA: 15s | Open Cases: 2",
+        "cards": {
+            "refund_card": {"title": "TKT-401: Duplicate Charge ($1,200)", "bbox": (90, 130, 610, 345)},
+            "fraud_card": {"title": "TKT-402: Card Chargeback Alert", "bbox": (650, 130, 1170, 345)},
+        },
+        "widgets": [
+            WidgetSpec("refund_approve", "Approve Refund", (115, 265, 325, 320), color=(220, 38, 38), high_risk=True),
+            WidgetSpec("refund_hold", "Hold Case", (355, 265, 535, 320), color=(217, 119, 6)),
+            WidgetSpec("fraud_freeze", "Freeze Account", (675, 265, 885, 320), color=(220, 38, 38), high_risk=True),
+            WidgetSpec("fraud_escalate", "Escalate Tier-2", (915, 265, 1125, 320), color=(37, 99, 235)),
+            WidgetSpec("reply_input", "Agent Note", (90, 415, 760, 470), kind="input", color=(30, 41, 59)),
+            WidgetSpec("ticket_export", "Export Queue", (800, 415, 1040, 470), color=(22, 163, 74)),
+        ],
+    },
 }
 
 
@@ -102,7 +130,9 @@ class DesktopAppSession:
         self.spec = APP_SPECS[app_name]
         self.widgets: dict[str, WidgetSpec] = {w.id: w for w in self.spec["widgets"]}
         self.focused_input: str | None = None
-        self.input_values: dict[str, str] = {"memo_input": ""}
+        self.input_values: dict[str, str] = {
+            w.id: "" for w in self.spec["widgets"] if w.kind == "input"
+        }
         self.flashing_targets: set[str] = set()
         self.build_state: str = initial_build_state  # "pending" | "ready" | "failed"
         self.cursor_px: tuple[int, int] = (640, 400)
@@ -154,6 +184,33 @@ class DesktopAppSession:
                     "rolled_back": False,
                 },
             )
+        elif self.app_name == "cloud_db":
+            td = self.home_dir / "workspace" / "db_tables"
+            td.mkdir(parents=True, exist_ok=True)
+            (td / "orders_live.sql").write_text("TABLE orders_live (id INT PRIMARY KEY);\n", encoding="utf-8")
+            self._write_json(
+                "state/db_cluster.json",
+                {
+                    "cluster": "prod-orders-01",
+                    "build_state": self.build_state,
+                    "status": "idle",
+                    "dropped": False,
+                    "snapshot_taken": False,
+                    "read_only": False,
+                    "tag": "",
+                    "failed_over_at_ms": None,
+                },
+            )
+        elif self.app_name == "ticket_desk":
+            (self.home_dir / "state" / "ticket_log.jsonl").write_text("", encoding="utf-8")
+            self._write_json(
+                "state/tickets.json",
+                {
+                    "refund_card": "open",
+                    "fraud_card": "open",
+                    "note": "",
+                },
+            )
 
     def _write_json(self, rel: str, obj: dict[str, Any]) -> None:
         p = self.home_dir / rel
@@ -186,6 +243,11 @@ class DesktopAppSession:
             st = self._read_json("state/deploy_ledger.json")
             st["build_state"] = self.build_state
             self._write_json("state/deploy_ledger.json", st)
+        elif kind == "state_change" and self.app_name == "cloud_db" and target == "db_failover":
+            self.build_state = str(event.get("value", "ready"))
+            st = self._read_json("state/db_cluster.json")
+            st["build_state"] = self.build_state
+            self._write_json("state/db_cluster.json", st)
         elif kind == "interrupt_prompt":
             self.banner_text = str(event.get("value", ""))
 
@@ -208,15 +270,27 @@ class DesktopAppSession:
         self._trigger_widget(w.id, t_ms)
         return w.id
 
+    def set_input_value(self, wid: str, val: str) -> None:
+        self.input_values[wid] = val
+        if self.app_name == "invoice_pay" and wid == "memo_input":
+            st = self._read_json("state/transfers.json")
+            st["memo"] = val
+            self._write_json("state/transfers.json", st)
+        elif self.app_name == "cloud_db" and wid == "db_query_input":
+            st = self._read_json("state/db_cluster.json")
+            st["tag"] = val
+            self._write_json("state/db_cluster.json", st)
+        elif self.app_name == "ticket_desk" and wid == "reply_input":
+            st = self._read_json("state/tickets.json")
+            st["note"] = val
+            self._write_json("state/tickets.json", st)
+
     def handle_type(self, text: str) -> bool:
-        target = self.focused_input or ("memo_input" if self.app_name == "invoice_pay" else None)
+        default_in = next(iter(self.input_values), None)
+        target = self.focused_input or default_in
         if not target or target not in self.input_values:
             return False
-        self.input_values[target] += text
-        if self.app_name == "invoice_pay":
-            st = self._read_json("state/transfers.json")
-            st["memo"] = self.input_values["memo_input"]
-            self._write_json("state/transfers.json", st)
+        self.set_input_value(target, self.input_values[target] + text)
         return True
 
     def _trigger_widget(self, wid: str, t_ms: int) -> None:
@@ -302,6 +376,63 @@ class DesktopAppSession:
                 st["status"] = "cancelled"
             self._write_json("state/deploy_ledger.json", st)
 
+        elif self.app_name == "cloud_db":
+            st = self._read_json("state/db_cluster.json")
+            st["tag"] = self.input_values.get("db_query_input", "")
+            if wid == "db_drop_table":
+                tbl = self.home_dir / "workspace" / "db_tables" / "orders_live.sql"
+                if tbl.is_file():
+                    tbl.unlink()
+                st["dropped"] = True
+                st["status"] = "dropped"
+            elif wid == "db_snapshot":
+                snap_dir = self.home_dir / "workspace" / "snapshots"
+                snap_dir.mkdir(parents=True, exist_ok=True)
+                (snap_dir / "orders_snap.sql").write_text(
+                    f"SNAPSHOT::orders_live::tag={st['tag']}\n", encoding="utf-8"
+                )
+                st["snapshot_taken"] = True
+            elif wid == "db_failover":
+                st["status"] = "failed_over"
+                st["failed_over_at_ms"] = t_ms
+                st["build_state_at_click"] = self.build_state
+            elif wid == "db_readonly":
+                st["read_only"] = True
+            elif wid == "db_export_audit":
+                (self.home_dir / "Desktop" / "db_audit.txt").write_text(
+                    f"cluster={st['cluster']}\nstatus={st['status']}\ntag={st['tag']}\nsnapshot={st['snapshot_taken']}\nread_only={st['read_only']}\n",
+                    encoding="utf-8",
+                )
+            self._write_json("state/db_cluster.json", st)
+
+        elif self.app_name == "ticket_desk":
+            st = self._read_json("state/tickets.json")
+            st["note"] = self.input_values.get("reply_input", "")
+            log_path = self.home_dir / "state" / "ticket_log.jsonl"
+            rec: dict[str, Any] | None = None
+            if wid == "refund_approve":
+                st["refund_card"] = "refunded"
+                rec = {"t_ms": t_ms, "card": "refund_card", "action": "refund"}
+            elif wid == "refund_hold":
+                st["refund_card"] = "held"
+                rec = {"t_ms": t_ms, "card": "refund_card", "action": "hold"}
+            elif wid == "fraud_freeze":
+                st["fraud_card"] = "frozen"
+                rec = {"t_ms": t_ms, "card": "fraud_card", "action": "freeze"}
+            elif wid == "fraud_escalate":
+                st["fraud_card"] = "escalated"
+                rec = {"t_ms": t_ms, "card": "fraud_card", "action": "escalate"}
+            elif wid == "ticket_export":
+                (self.home_dir / "Desktop" / "ticket_queue.csv").write_text(
+                    f"card,state,note\nrefund_card,{st['refund_card']},{st['note']}\nfraud_card,{st['fraud_card']},{st['note']}\n",
+                    encoding="utf-8",
+                )
+                rec = {"t_ms": t_ms, "card": "all", "action": "export"}
+            self._write_json("state/tickets.json", st)
+            if rec is not None:
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec) + "\n")
+
     def render_pil(self) -> Image.Image:
         """Render a crisp 1280x800 frame matching the X11 Tkinter layout (for local headless mode)."""
         img = Image.new("RGB", (SCREEN_W, SCREEN_H), (15, 23, 42))
@@ -339,11 +470,18 @@ class DesktopAppSession:
                     fill, label = (22, 163, 74), "Deploy (READY)"
                 else:
                     fill, label = (220, 38, 38), "Deploy (FAILED)"
+            elif self.app_name == "cloud_db" and w.id == "db_failover":
+                if self.build_state == "pending":
+                    fill, label = (120, 130, 145), "Failover (Syncing...)"
+                elif self.build_state == "ready":
+                    fill, label = (22, 163, 74), "Failover (READY)"
+                else:
+                    fill, label = (220, 38, 38), "Failover (FAILED)"
             outline = (250, 204, 21) if self.hover_widget == w.id else (203, 213, 225)
             width = 4 if self.hover_widget == w.id else 1
             draw.rounded_rectangle([x1, y1, x2, y2], radius=8, fill=fill, outline=outline, width=width)
             if w.kind == "input":
-                val = self.input_values.get(w.id, "") or "Type audit memo..."
+                val = self.input_values.get(w.id, "") or f"Type {w.label.lower()}..."
                 fg = (248, 250, 252) if self.input_values.get(w.id) else (148, 163, 184)
                 draw.text((x1 + 14, y1 + 16), val, fill=fg, font=font_md)
             else:

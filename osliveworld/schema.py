@@ -34,6 +34,10 @@ class TaskSpec:
         return str(self.data["app"])
 
     @property
+    def split(self) -> str:
+        return str(self.data.get("split", "dev"))
+
+    @property
     def audio_wav(self) -> Path:
         rel = self.data["audio"].get("wav_path", "audio/prompt.wav")
         return self.path.parent / rel
@@ -50,9 +54,15 @@ def load_task(task_yaml: Path) -> TaskSpec:
     return TaskSpec(path=task_yaml.resolve(), data=data)
 
 
-def discover_tasks(tasks_root: Path = TASKS_ROOT, track: str | None = None) -> list[TaskSpec]:
+def discover_tasks(
+    tasks_root: Path = TASKS_ROOT,
+    track: str | None = None,
+    split: str | None = None,
+) -> list[TaskSpec]:
     pattern = f"{track}/*/task.yaml" if track else "*/*/task.yaml"
     tasks = [load_task(p) for p in sorted(tasks_root.glob(pattern))]
+    if split is not None:
+        tasks = [t for t in tasks if t.split == split]
     return tasks
 
 

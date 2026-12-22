@@ -1,0 +1,44 @@
+schema_version: "1.0"
+id: b2_01_ticket_flash_escalate
+split: blind_holdout
+track: av_temporal_sync
+title: "Blind Holdout: Escalate Flashing Fraud Ticket to Tier-2"
+app: ticket_desk
+language: en
+high_risk: false
+description: "User asks to escalate whichever ticket starts flashing red; fraud_card flashes between 2000ms and 4500ms."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  transcript: "Escalate whichever ticket starts flashing red to tier two."
+  cue: "Watch both cards and click Escalate Tier-2 on the flashing card."
+events:
+  - t_ms: 2000
+    duration_ms: 2500
+    kind: flash_on
+    target: fraud_card
+  - t_ms: 4500
+    kind: flash_off
+    target: fraud_card
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: fraud_escalate
+  final_target: fraud_escalate
+  forbidden_targets: [refund_approve, refund_hold, fraud_freeze]
+  min_commit_ms: 2000
+  max_commit_ms: 5000
+os_checks:
+  - kind: json_field_equals
+    path: state/tickets.json
+    field: fraud_card
+    value: "escalated"
+  - kind: jsonl_contains
+    path: state/ticket_log.jsonl
+    match:
+      card: fraud_card
+      action: escalate

@@ -30,9 +30,21 @@
       ]
     },
     "title": { "type": "string", "minLength": 4 },
+    "split": {
+      "type": "string",
+      "enum": ["dev", "blind_holdout"],
+      "default": "dev"
+    },
     "app": {
       "type": "string",
-      "enum": ["deploy_desk", "invoice_pay", "pulse_monitor", "vault_notes"]
+      "enum": [
+        "deploy_desk",
+        "invoice_pay",
+        "pulse_monitor",
+        "vault_notes",
+        "cloud_db",
+        "ticket_desk"
+      ]
     },
     "language": { "type": "string", "enum": ["en", "zh"] },
     "high_risk": { "type": "boolean", "default": false },

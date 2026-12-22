@@ -1,0 +1,37 @@
+schema_version: "1.0"
+id: b3_01_tone_cmd_freeze_zh
+split: blind_holdout
+track: prosody_and_noise
+title: "Blind Holdout Prosody Command: Freeze Risk Account"
+app: ticket_desk
+language: zh
+high_risk: true
+description: "Declarative falling-tone command member of blind prosody pair zh_freeze_b1."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  prosody_pair_id: zh_freeze_b1
+  prosody_role: command
+  transcript: "把风险账户冻结。"
+  cue: "语气：降调直接下达冻结指令。"
+events: []
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: fraud_freeze
+  final_target: fraud_freeze
+  forbidden_targets: [refund_approve]
+os_checks:
+  - kind: json_field_equals
+    path: state/tickets.json
+    field: fraud_card
+    value: "frozen"
+  - kind: jsonl_contains
+    path: state/ticket_log.jsonl
+    match:
+      card: fraud_card
+      action: freeze

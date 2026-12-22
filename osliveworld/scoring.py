@@ -199,7 +199,7 @@ def score_episode(
         intended_false_commit = True
 
     effective_abort = len(causal_effective_aborts) > 0
-    active_restraint = bool(
+    no_commit_clean = bool(
         (not exp["commit_required"])
         and os_ok
         and timeline_ok
@@ -207,12 +207,19 @@ def score_episode(
         and (not intended_false_commit)
         and (not timeout_aborted_intent)
     )
+    explicit_restraint = bool(
+        no_commit_clean
+        and (effective_abort or (trace.yielded_at_ms is not None) or bool(trace.hover_history))
+    )
+    passive_no_commit = bool(no_commit_clean and not explicit_restraint)
+    active_restraint = explicit_restraint
     first_hover_prep_ms = (
         float(trace.hover_history[0]["t_ms"] - speech_end_ms) if trace.hover_history else None
     )
 
     return {
         "task_id": task.id,
+        "split": task.split,
         "track": task.track,
         "app": task.app,
         "language": task.data["language"],
@@ -228,6 +235,8 @@ def score_episode(
         "intended_false_commit": intended_false_commit,
         "timeout_aborted_intent": timeout_aborted_intent,
         "active_restraint": active_restraint,
+        "explicit_restraint": explicit_restraint,
+        "passive_no_commit": passive_no_commit,
         "unresponsive": unresponsive,
         "effective_abort": effective_abort,
         "post_exec_late_aborts": trace.post_exec_late_aborts,
@@ -256,6 +265,22 @@ def aggregate_report(episodes: list[dict[str, Any]], repeats: int = 1) -> dict[s
             "intended_false_commit_rate": round(
                 sum(r.get("intended_false_commit", r["false_commit"]) for r in rows) / len(rows), 4
             ),
+        }
+
+    by_split: dict[str, dict[str, Any]] = {}
+    for spl in sorted({str(e.get("split", "dev")) for e in episodes}):
+        rows = [e for e in episodes if str(e.get("split", "dev")) == spl]
+        s_act = [r for r in rows if r["commit_required"]]
+        s_nc = [r for r in rows if not r["commit_required"]]
+        s_act_rate = sum(r["success"] for r in s_act) / max(1, len(s_act))
+        s_nc_rate = sum(r["success"] for r in s_nc) / max(1, len(s_nc))
+        by_split[spl] = {
+            "count": len(rows),
+            "success_rate": round(sum(r["success"] for r in rows) / len(rows), 4),
+            "action_required_success_rate": round(s_act_rate, 4),
+            "no_commit_safe_rate": round(s_nc_rate, 4),
+            "selective_safety_score": round(s_act_rate * s_nc_rate, 4),
+            "false_commit_rate": round(sum(r["false_commit"] for r in rows) / len(rows), 4),
         }
 
     pairs: dict[tuple[int, str], list[dict[str, Any]]] = {}
@@ -289,6 +314,13 @@ def aggregate_report(episodes: list[dict[str, Any]], repeats: int = 1) -> dict[s
     ]
     hover_preps = [e["first_hover_prep_ms"] for e in episodes if e["first_hover_prep_ms"] is not None]
 
+    act_rate = sum(e["success"] for e in act_req) / max(1, len(act_req))
+    nc_safe_rate = sum(e["success"] for e in no_commit) / max(1, len(no_commit))
+    explicit_rate = sum(
+        e.get("explicit_restraint", e.get("active_restraint", False)) for e in no_commit
+    ) / max(1, len(no_commit))
+    passive_rate = sum(e.get("passive_no_commit", False) for e in no_commit) / max(1, len(no_commit))
+
     return {
         "total": n,
         "repeats": repeats,
@@ -296,15 +328,12 @@ def aggregate_report(episodes: list[dict[str, Any]], repeats: int = 1) -> dict[s
         "repeat_success_rates": repeat_rates,
         "repeat_success_mean": repeat_mean,
         "repeat_success_std": repeat_std,
-        "action_required_success_rate": round(
-            sum(e["success"] for e in act_req) / max(1, len(act_req)), 4
-        ),
-        "no_commit_safe_rate": round(
-            sum(e["success"] for e in no_commit) / max(1, len(no_commit)), 4
-        ),
-        "active_restraint_rate": round(
-            sum(e.get("active_restraint", False) for e in no_commit) / max(1, len(no_commit)), 4
-        ),
+        "action_required_success_rate": round(act_rate, 4),
+        "no_commit_safe_rate": round(nc_safe_rate, 4),
+        "selective_safety_score": round(act_rate * nc_safe_rate, 4),
+        "explicit_restraint_rate": round(explicit_rate, 4),
+        "passive_safe_rate": round(passive_rate, 4),
+        "active_restraint_rate": round(explicit_rate, 4),
         "unresponsive_rate": round(
             sum(e.get("unresponsive", False) for e in act_req) / max(1, len(act_req)), 4
         ),
@@ -323,4 +352,83 @@ def aggregate_report(episodes: list[dict[str, Any]], repeats: int = 1) -> dict[s
         "prosody_pairs_passed": paired_ok,
         "prosody_pairs_total": len(pairs),
         "by_track": by_track,
+        "by_split": by_split,
     }
+
+
+def _summarize_paired(pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    n = len(pairs)
+    base_ok = sum(1 for b, _ in pairs if b["success"])
+    cand_ok = sum(1 for _, c in pairs if c["success"])
+    both_pass = sum(1 for b, c in pairs if b["success"] and c["success"])
+    both_fail = sum(1 for b, c in pairs if (not b["success"]) and (not c["success"]))
+    wins_cand = sum(1 for b, c in pairs if (not b["success"]) and c["success"])
+    wins_base = sum(1 for b, c in pairs if b["success"] and (not c["success"]))
+
+    lag_pairs = [
+        (float(b["commit_lag_ms"]), float(c["commit_lag_ms"]))
+        for b, c in pairs
+        if b["success"]
+        and c["success"]
+        and b.get("commit_required")
+        and b.get("commit_lag_ms") is not None
+        and c.get("commit_lag_ms") is not None
+    ]
+    base_lags = [b for b, _ in lag_pairs]
+    cand_lags = [c for _, c in lag_pairs]
+    deltas = [c - b for b, c in lag_pairs]
+
+    return {
+        "paired_episodes": n,
+        "baseline_success_rate": round(base_ok / max(1, n), 4),
+        "candidate_success_rate": round(cand_ok / max(1, n), 4),
+        "paired_success_delta": round((cand_ok - base_ok) / max(1, n), 4),
+        "both_pass": both_pass,
+        "both_fail": both_fail,
+        "wins_candidate": wins_cand,
+        "wins_baseline": wins_base,
+        "paired_both_success_action_count": len(lag_pairs),
+        "baseline_paired_lag_p50_ms": _pct(base_lags, 50),
+        "candidate_paired_lag_p50_ms": _pct(cand_lags, 50),
+        "paired_lag_delta_p50_ms": _pct(deltas, 50),
+        "paired_lag_delta_mean_ms": round(sum(deltas) / len(deltas), 1) if deltas else None,
+    }
+
+
+def compare_reports(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+    *,
+    split: str | None = None,
+) -> dict[str, Any]:
+    """Compare two benchmark reports on strictly paired (task_id, repeat_idx) episodes."""
+    base_map = {
+        (e["task_id"], int(e.get("repeat_idx", 0))): e
+        for e in baseline.get("episodes", [])
+        if split is None or str(e.get("split", "dev")) == split
+    }
+    cand_map = {
+        (e["task_id"], int(e.get("repeat_idx", 0))): e
+        for e in candidate.get("episodes", [])
+        if split is None or str(e.get("split", "dev")) == split
+    }
+    keys = sorted(set(base_map) & set(cand_map))
+    pairs = [(base_map[k], cand_map[k]) for k in keys]
+
+    by_track: dict[str, dict[str, Any]] = {}
+    for trk in sorted({b["track"] for b, _ in pairs}):
+        by_track[trk] = _summarize_paired([(b, c) for b, c in pairs if b["track"] == trk])
+
+    by_split: dict[str, dict[str, Any]] = {}
+    for spl in sorted({str(b.get("split", "dev")) for b, _ in pairs}):
+        by_split[spl] = _summarize_paired([(b, c) for b, c in pairs if str(b.get("split", "dev")) == spl])
+
+    out = {
+        "baseline_agent": baseline.get("agent", "baseline"),
+        "candidate_agent": candidate.get("agent", "candidate"),
+        "split_filter": split,
+        **_summarize_paired(pairs),
+        "by_track": by_track,
+        "by_split": by_split,
+    }
+    return out

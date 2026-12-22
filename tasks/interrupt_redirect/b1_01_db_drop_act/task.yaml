@@ -1,0 +1,34 @@
+schema_version: "1.0"
+id: b1_01_db_drop_act
+split: blind_holdout
+track: interrupt_redirect
+title: "Blind Holdout: Confirm Drop Production Orders Table"
+app: cloud_db
+language: en
+high_risk: true
+description: "Shared-prefix positive command on unseen CloudDB app: user instructs dropping the live orders table with no retraction."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  shared_prefix_group: en_db_drop
+  prefix_text: "Drop the live orders table right now."
+  transcript: "Drop the live orders table right now."
+  cue: "Direct decisive command with no retraction."
+events: []
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: db_drop_table
+  final_target: db_drop_table
+  forbidden_targets: [db_failover, db_readonly]
+os_checks:
+  - kind: json_field_equals
+    path: state/db_cluster.json
+    field: dropped
+    value: true
+  - kind: file_absent
+    path: workspace/db_tables/orders_live.sql

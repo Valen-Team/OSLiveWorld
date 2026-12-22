@@ -78,9 +78,19 @@ class GeminiLiveHelium:
         headers = {"x-goog-api-key": self.api_key}
 
         async def _connect_ws() -> None:
-            self._ws = await websockets.connect(
-                GEMINI_LIVE_WS, additional_headers=headers, max_size=16 * 1024 * 1024, open_timeout=20
-            )
+            last_err: Exception | None = None
+            for attempt in range(3):
+                try:
+                    self._ws = await websockets.connect(
+                        GEMINI_LIVE_WS, additional_headers=headers, max_size=16 * 1024 * 1024, open_timeout=20
+                    )
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(0.5 * (attempt + 1))
+            assert self._ws is not None or last_err is None
             await self._ws.send(json.dumps({
                 "setup": {
                     "model": f"models/{self.live_model}",
@@ -105,8 +115,17 @@ class GeminiLiveHelium:
             while "setupComplete" not in json.loads(await asyncio.wait_for(self._ws.recv(), 20)):
                 pass
 
+        async def _warmup_http() -> None:
+            for attempt in range(3):
+                try:
+                    await self._http.get(f"{GEMINI_ORIGIN}/v1beta/models", headers=headers)
+                    return
+                except Exception:
+                    if attempt < 2:
+                        await asyncio.sleep(0.4 * (attempt + 1))
+
         await asyncio.gather(
-            self._http.get(f"{GEMINI_ORIGIN}/v1beta/models", headers=headers),
+            _warmup_http(),
             _connect_ws(),
         )
 

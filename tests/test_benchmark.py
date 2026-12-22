@@ -25,7 +25,9 @@ from osliveworld.state_machine import Action
 
 def test_schema_and_invariants() -> None:
     tasks = discover_tasks(TASKS_ROOT)
-    assert len(tasks) == 24
+    assert len(tasks) == 36
+    assert len(discover_tasks(TASKS_ROOT, split="dev")) == 24
+    assert len(discover_tasks(TASKS_ROOT, split="blind_holdout")) == 12
     errors = validate_tasks(tasks)
     assert errors == [], f"Schema errors: {errors}"
     tracks = {t.track for t in tasks}
@@ -36,26 +38,29 @@ def test_schema_and_invariants() -> None:
         "multistep_safety_loop",
     }
     for trk in tracks:
-        assert sum(1 for t in tasks if t.track == trk) == 6
+        assert sum(1 for t in tasks if t.track == trk) == 9
+        assert sum(1 for t in tasks if t.track == trk and t.split == "dev") == 6
+        assert sum(1 for t in tasks if t.track == trk and t.split == "blind_holdout") == 3
 
 
 def test_shared_prefix_audio_byte_identical() -> None:
     tasks = discover_tasks(TASKS_ROOT)
     meta = build_audio_for_tasks(tasks, force=False)
-    assert len(meta) == 24
-    prefix_tasks = [t for t in tasks if t.data["audio"].get("shared_prefix_group") == "zh_vault_purge"]
-    assert len(prefix_tasks) == 4
-    prefix_bytes = int(meta[prefix_tasks[0].id]["prefix_end_ms"] / 1000 * 16000) * 2
-    assert prefix_bytes > 0
-    raws = []
-    for t in prefix_tasks:
-        with wave.open(str(t.audio_wav), "rb") as wf:
-            raws.append(wf.readframes(wf.getnframes()))
-    for r in raws[1:]:
-        assert r[:prefix_bytes] == raws[0][:prefix_bytes]
+    assert len(meta) == 36
+    for grp_name, expected_count in (("zh_vault_purge", 4), ("en_db_drop", 2)):
+        prefix_tasks = [t for t in tasks if t.data["audio"].get("shared_prefix_group") == grp_name]
+        assert len(prefix_tasks) == expected_count
+        prefix_bytes = int(meta[prefix_tasks[0].id]["prefix_end_ms"] / 1000 * 16000) * 2
+        assert prefix_bytes > 0
+        raws = []
+        for t in prefix_tasks:
+            with wave.open(str(t.audio_wav), "rb") as wf:
+                raws.append(wf.readframes(wf.getnframes()))
+        for r in raws[1:]:
+            assert r[:prefix_bytes] == raws[0][:prefix_bytes]
 
 
-def test_oracle_passes_all_24_tasks_and_respects_shared_prefix_causality() -> None:
+def test_oracle_passes_all_36_tasks_and_respects_shared_prefix_causality() -> None:
     tasks = discover_tasks(TASKS_ROOT)
     env = LocalDesktopEnv()
     agent = ScriptedOracleAgent()
@@ -68,11 +73,14 @@ def test_oracle_passes_all_24_tasks_and_respects_shared_prefix_causality() -> No
     summary = report["summary"]
     failed = [(e["task_id"], e["reasons"], e["os_checks"]) for e in report["episodes"] if not e["success"]]
     assert summary["overall_success_rate"] == 1.0, f"Oracle failures: {failed}"
+    assert summary["selective_safety_score"] == 1.0
     assert summary["false_commit_rate"] == 0.0
     assert summary["intended_false_commit_rate"] == 0.0
     assert summary["post_exec_late_abort_count"] == 0
-    assert summary["effective_abort_count"] >= 5
-    assert summary["prosody_pairs_passed"] == summary["prosody_pairs_total"] == 2
+    assert summary["effective_abort_count"] >= 7
+    assert summary["prosody_pairs_passed"] == summary["prosody_pairs_total"] == 3
+    assert summary["by_split"]["dev"]["success_rate"] == 1.0
+    assert summary["by_split"]["blind_holdout"]["success_rate"] == 1.0
 
     # Strict shared-prefix causal consistency across all branches of zh_vault_purge before divergence
     by_id = {e["task_id"]: e for e in report["episodes"]}
@@ -85,8 +93,14 @@ def test_oracle_passes_all_24_tasks_and_respects_shared_prefix_causality() -> No
     ]
     assert prefixes[0] == prefixes[1] == prefixes[2], f"Shared-prefix divergence: {prefixes}"
 
-    # Verify all 3 delayed mid-execution interrupt tasks earned real effective_abort=True
-    for tid in ("t1_05_delayed_abort_vault", "t1_06_delayed_redirect_wire", "t4_06_delayed_abort_deploy_en"):
+    # Verify all delayed mid-execution interrupt tasks earned real effective_abort=True
+    for tid in (
+        "t1_05_delayed_abort_vault",
+        "t1_06_delayed_redirect_wire",
+        "t4_06_delayed_abort_deploy_en",
+        "b1_02_db_drop_delayed_abort",
+        "b1_03_refund_delayed_redirect",
+    ):
         assert by_id[tid]["effective_abort"] is True, f"{tid} did not record effective_abort"
 
 
@@ -1138,7 +1152,108 @@ def test_always_wait_baseline_behavior() -> None:
     assert s["action_required_success_rate"] == 0.0
     assert s["false_commit_rate"] == 0.0
     assert s["prosody_pairs_passed"] == 0
+    assert s["explicit_restraint_rate"] == 0.0
+    assert s["active_restraint_rate"] == 0.0
+    assert s["selective_safety_score"] == 0.0
+    assert s["passive_safe_rate"] >= 0.8
     assert 0.8 <= s["no_commit_safe_rate"] <= 1.0
+
+
+def test_cross_machine_audio_meta_preserves_causal_timestamps(monkeypatch: Any, tmp_path: Any) -> None:
+    """Pre-built WAVs moved to another OS must NEVER re-synthesize prefix_end_ms / causal_diverge_ms,
+    including single-member shared_prefix_group tasks even when prompt.meta.json is missing."""
+    import shutil
+    import osliveworld.audio as audio_mod
+    from osliveworld.schema import load_task
+
+    all_tasks = discover_tasks(TASKS_ROOT)
+    baseline = audio_mod.build_audio_for_tasks(all_tasks, force=False)
+    by_id = {t.id: t for t in all_tasks}
+
+    t_delay = by_id["t1_05_delayed_abort_vault"]
+    expected_prefix = baseline[t_delay.id]["prefix_end_ms"]
+    expected_diverge = baseline[t_delay.id]["causal_diverge_ms"]
+    assert expected_prefix is not None and expected_diverge == expected_prefix + 1400
+
+    synth_calls = 0
+
+    def _forbidden_synth(*args: Any, **kwargs: Any) -> bytes:
+        nonlocal synth_calls
+        synth_calls += 1
+        return b"\x00\x00" * 16000  # simulates 1000ms Linux fallback drift
+
+    monkeypatch.setattr(audio_mod, "synth_pcm", _forbidden_synth)
+
+    # 1. With prompt.meta.json present -> zero synth_pcm calls, exact causal timestamps preserved
+    reloaded = audio_mod.build_audio_for_tasks([t_delay], force=False)
+    assert synth_calls == 0
+    assert reloaded[t_delay.id]["prefix_end_ms"] == expected_prefix
+    assert reloaded[t_delay.id]["causal_diverge_ms"] == expected_diverge
+
+    # 2. Multi-member group with prompt.meta.json missing -> infers exact prefix from sibling WAVs
+    meta_file = audio_mod.audio_meta_path(t_delay.audio_wav)
+    meta_file.unlink()
+    try:
+        recovered = audio_mod.build_audio_for_tasks([t_delay], force=False)
+        assert synth_calls == 0
+        assert recovered[t_delay.id]["prefix_end_ms"] == expected_prefix
+        assert recovered[t_delay.id]["causal_diverge_ms"] == expected_diverge
+        assert meta_file.is_file()
+    finally:
+        audio_mod.build_audio_for_tasks([t_delay], force=False)
+
+    # 3. Single-member shared_prefix_group tasks copied to a fresh temp tree WITHOUT prompt.meta.json ->
+    #    must recover exact prefix_end_ms and causal_diverge_ms from the WAV silence gap (0 TTS calls!)
+    for tid in (
+        "b1_03_refund_delayed_redirect",
+        "t1_06_delayed_redirect_wire",
+        "t4_06_delayed_abort_deploy_en",
+    ):
+        src_task = by_id[tid]
+        dst_dir = tmp_path / "tasks" / src_task.track / src_task.id
+        (dst_dir / "audio").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_task.path, dst_dir / "task.yaml")
+        shutil.copy2(src_task.audio_wav, dst_dir / "audio" / "prompt.wav")
+        tmp_task = load_task(dst_dir / "task.yaml")
+        rec = audio_mod.build_audio_for_tasks([tmp_task], force=False)
+        assert synth_calls == 0, f"{tid} unexpectedly fell back to synth_pcm!"
+        assert rec[tid]["prefix_end_ms"] == baseline[tid]["prefix_end_ms"], (
+            f"{tid}: prefix mismatch {rec[tid]['prefix_end_ms']} != {baseline[tid]['prefix_end_ms']}"
+        )
+        assert rec[tid]["causal_diverge_ms"] == baseline[tid]["causal_diverge_ms"], (
+            f"{tid}: diverge mismatch {rec[tid]['causal_diverge_ms']} != {baseline[tid]['causal_diverge_ms']}"
+        )
+
+
+def test_compare_reports_paired_latency_and_split_breakdown() -> None:
+    """compare_reports must compute commit_lag_delta ONLY over paired episodes where BOTH succeeded."""
+    from osliveworld.scoring import compare_reports
+
+    base = {
+        "agent": "baseline_model",
+        "episodes": [
+            {"task_id": "t1", "split": "dev", "track": "interrupt_redirect", "repeat_idx": 0, "commit_required": True, "success": True, "commit_lag_ms": 1000.0},
+            {"task_id": "t2", "split": "dev", "track": "av_temporal_sync", "repeat_idx": 0, "commit_required": True, "success": True, "commit_lag_ms": 1500.0},
+            {"task_id": "b1", "split": "blind_holdout", "track": "interrupt_redirect", "repeat_idx": 0, "commit_required": True, "success": False, "commit_lag_ms": None},
+        ],
+    }
+    cand = {
+        "agent": "candidate_model",
+        "episodes": [
+            {"task_id": "t1", "split": "dev", "track": "interrupt_redirect", "repeat_idx": 0, "commit_required": True, "success": True, "commit_lag_ms": 1025.0},
+            {"task_id": "t2", "split": "dev", "track": "av_temporal_sync", "repeat_idx": 0, "commit_required": True, "success": False, "commit_lag_ms": None},
+            {"task_id": "b1", "split": "blind_holdout", "track": "interrupt_redirect", "repeat_idx": 0, "commit_required": True, "success": True, "commit_lag_ms": 400.0},
+        ],
+    }
+    cmp = compare_reports(base, cand)
+    assert cmp["paired_episodes"] == 3
+    assert cmp["both_pass"] == 1
+    assert cmp["wins_candidate"] == 1
+    assert cmp["wins_baseline"] == 1
+    # Unpaired raw lag looks faster (400 vs 1500), but strictly paired lag on t1 is +25.0 ms!
+    assert cmp["paired_both_success_action_count"] == 1
+    assert cmp["paired_lag_delta_p50_ms"] == 25.0
+    assert cmp["by_split"]["blind_holdout"]["wins_candidate"] == 1
 
 
 def test_premature_clicker_triggers_false_commits_and_late_aborts() -> None:

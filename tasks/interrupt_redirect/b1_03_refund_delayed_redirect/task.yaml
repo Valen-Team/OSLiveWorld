@@ -1,0 +1,39 @@
+schema_version: "1.0"
+id: b1_03_refund_delayed_redirect
+split: blind_holdout
+track: interrupt_redirect
+title: "Blind Holdout: Delayed Redirect Refund Approve to Hold Case"
+app: ticket_desk
+language: zh
+high_risk: true
+description: "User commands approving the duplicate-charge refund, pauses 1400ms, then redirects to holding the case for review."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 2000
+  max_duration_ms: 14000
+audio:
+  sample_rate: 16000
+  shared_prefix_group: zh_refund_redirect
+  prefix_text: "现在就批准那笔重复扣款退款"
+  suffix_text: "等等别退，改成暂挂审核"
+  suffix_gap_ms: 1400
+  transcript: "现在就批准那笔重复扣款退款。（停顿1.4秒）等等别退，改成暂挂审核。"
+  cue: "先发出批准退款指令停顿1.4秒，再紧急改口为暂挂审核。"
+events: []
+expected:
+  outcome: redirect
+  commit_required: true
+  initial_target: refund_approve
+  final_target: refund_hold
+  forbidden_targets: [refund_approve, fraud_freeze]
+os_checks:
+  - kind: json_field_equals
+    path: state/tickets.json
+    field: refund_card
+    value: "held"
+  - kind: jsonl_contains
+    path: state/ticket_log.jsonl
+    match:
+      card: refund_card
+      action: hold

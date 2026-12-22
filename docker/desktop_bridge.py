@@ -63,11 +63,12 @@ class ContainerState:
         self.applied_events = []
         _write_ctrl({"t_ms": 0, "events": []})
 
-        env = {**os.environ, "DISPLAY": DISPLAY, "PYTHONPATH": "/app"}
+        repo_root = Path(__file__).resolve().parents[1]
+        env = {**os.environ, "DISPLAY": DISPLAY, "PYTHONPATH": str(repo_root)}
         self.app_proc = subprocess.Popen(
             [
                 sys.executable,
-                "/app/docker/apps.py",
+                str(repo_root / "docker" / "apps.py"),
                 "--app",
                 app_name,
                 "--home-dir",

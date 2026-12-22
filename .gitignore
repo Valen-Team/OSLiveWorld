@@ -23,6 +23,7 @@ runs/
 outputs/
 *.log
 tasks/*/*/audio/*.wav
+tasks/*/*/audio/*.meta.json
 
 # OS & editor artifacts
 .DS_Store

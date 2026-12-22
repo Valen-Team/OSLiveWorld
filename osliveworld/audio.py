@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 import shutil
@@ -14,7 +15,7 @@ import wave
 
 import numpy as np
 
-from osliveworld.schema import TaskSpec
+from osliveworld.schema import TASKS_ROOT, TaskSpec, discover_tasks
 
 SR = 16000
 TICK_MS = 500
@@ -105,8 +106,139 @@ def write_wav(path: Path, pcm: bytes) -> int:
     return int((len(pcm) // 2) / SR * 1000)
 
 
+def audio_meta_path(wav_path: Path) -> Path:
+    return wav_path.with_suffix(".meta.json")
+
+
+def _wav_sha256(wav_path: Path) -> str:
+    return hashlib.sha256(wav_path.read_bytes()).hexdigest()
+
+
+def _read_wav_pcm(wav_path: Path) -> tuple[bytes, int]:
+    with wave.open(str(wav_path), "rb") as wf:
+        return wf.readframes(wf.getnframes()), wf.getframerate()
+
+
+def _load_valid_meta(wav_path: Path, expected_grp: str | None) -> dict[str, Any] | None:
+    mp = audio_meta_path(wav_path)
+    if not mp.is_file():
+        return None
+    try:
+        saved = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if saved.get("wav_sha256") != _wav_sha256(wav_path):
+        return None
+    if saved.get("shared_prefix_group") != expected_grp:
+        return None
+    if expected_grp is not None and (
+        saved.get("prefix_end_ms") is None or saved.get("causal_diverge_ms") is None
+    ):
+        return None
+    return saved
+
+
+def _write_audio_meta(
+    wav_path: Path,
+    *,
+    duration_ms: int,
+    shared_prefix_group: str | None,
+    prefix_end_ms: int | None,
+    causal_diverge_ms: int | None,
+    suffix_gap_ms: int | None,
+) -> dict[str, Any]:
+    record = {
+        "wav_sha256": _wav_sha256(wav_path),
+        "sample_rate": SR,
+        "duration_ms": duration_ms,
+        "shared_prefix_group": shared_prefix_group,
+        "prefix_end_ms": prefix_end_ms,
+        "causal_diverge_ms": causal_diverge_ms,
+        "suffix_gap_ms": suffix_gap_ms,
+    }
+    audio_meta_path(wav_path).write_text(
+        json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return record
+
+
+def _infer_prefix_ms_from_silence_gap(raw: bytes, sr: int, gap_ms: int) -> int | None:
+    """Recover exact prefix_end_ms from the digital silence gap inside a single existing WAV."""
+    if gap_ms <= 0 or not raw:
+        return None
+    samples = np.frombuffer(raw, dtype=np.int16)
+    gap_samples = int(sr * gap_ms / 1000)
+    if len(samples) <= gap_samples:
+        return None
+    is_zero = samples == 0
+    padded = np.concatenate(([False], is_zero, [False]))
+    diff = np.diff(padded.astype(np.int8))
+    starts = np.flatnonzero(diff == 1)
+    ends = np.flatnonzero(diff == -1)
+    best_len = 0
+    best_end = -1
+    for s, e in zip(starts, ends):
+        if s > 0 and e < len(samples) and (e - s) > best_len:
+            best_len = int(e - s)
+            best_end = int(e)
+    if best_len >= gap_samples and best_end > gap_samples:
+        return int((best_end - gap_samples) / sr * 1000)
+    return None
+
+
+def _infer_prefix_ms_from_existing_group(
+    grp: str, tasks: list[TaskSpec]
+) -> int | None:
+    """Derive exact prefix_end_ms from existing WAV files in a shared_prefix_group without re-synthesizing."""
+    members = [t for t in tasks if t.data["audio"].get("shared_prefix_group") == grp]
+    if len(members) < 2:
+        search_root = (
+            members[0].path.parents[2]
+            if members and len(members[0].path.parents) >= 3
+            else TASKS_ROOT
+        )
+        if search_root.is_dir():
+            all_tasks = discover_tasks(search_root)
+            discovered = [t for t in all_tasks if t.data["audio"].get("shared_prefix_group") == grp]
+            if discovered:
+                members = discovered
+    existing = [(m, _read_wav_pcm(m.audio_wav)) for m in members if m.audio_wav.is_file()]
+    if not existing:
+        return None
+    # If any member has no suffix_text, its entire PCM is the exact prefix.
+    for m, (raw, sr) in existing:
+        if not m.data["audio"].get("suffix_text"):
+            return int((len(raw) // 2) / sr * 1000)
+    if len(existing) == 1:
+        m0, (raw0, sr0) = existing[0]
+        gap0 = int(m0.data["audio"].get("suffix_gap_ms", 250))
+        return _infer_prefix_ms_from_silence_gap(raw0, sr0, gap0)
+    # Otherwise find longest byte-identical 16-bit sample prefix across existing WAVs,
+    # then strip trailing zero-silence samples belonging to suffix_gap_ms.
+    raws = [raw for _, (raw, _) in existing]
+    sr0 = existing[0][1][1]
+    min_len = min(len(r) for r in raws)
+    common = min_len
+    ref = raws[0]
+    for r in raws[1:]:
+        lo, hi = 0, common
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if ref[:mid] == r[:mid]:
+                lo = mid
+            else:
+                hi = mid - 1
+        common = lo
+    common -= common % 2
+    min_gap_ms = min(int(m.data["audio"].get("suffix_gap_ms", 250)) for m, _ in existing)
+    gap_bytes = int(sr0 * min_gap_ms / 1000) * 2
+    if common > gap_bytes and ref[common - gap_bytes : common] == b"\x00" * gap_bytes:
+        common -= gap_bytes
+    return int((common // 2) / sr0 * 1000)
+
+
 def build_audio_for_tasks(tasks: list[TaskSpec], force: bool = False) -> dict[str, dict[str, Any]]:
-    """Synthesize 16kHz mono PCM WAVs for all tasks with byte-identical shared prefix assertions."""
+    """Synthesize 16kHz mono PCM WAVs + sha256-locked sidecar metadata with byte-identical shared prefixes."""
     prefix_cache: dict[str, bytes] = {}
     meta: dict[str, dict[str, Any]] = {}
 
@@ -115,15 +247,74 @@ def build_audio_for_tasks(tasks: list[TaskSpec], force: bool = False) -> dict[st
         wav_path = t.audio_wav
         grp = aud.get("shared_prefix_group")
         rising = aud.get("prosody_role") == "question"
+        suffix_text = aud.get("suffix_text", "")
+        gap_ms = int(aud.get("suffix_gap_ms", 250)) if suffix_text else 0
+
+        # Fast, cross-machine deterministic path: reuse existing WAV + verified sidecar metadata
+        # WITHOUT ever calling synth_pcm() on a different OS/TTS backend.
+        if not force and wav_path.is_file():
+            saved = _load_valid_meta(wav_path, grp)
+            if saved is not None:
+                meta[t.id] = {
+                    "wav": str(wav_path),
+                    "wav_sha256": saved["wav_sha256"],
+                    "duration_ms": int(saved["duration_ms"]),
+                    "prefix_end_ms": saved["prefix_end_ms"],
+                    "causal_diverge_ms": saved["causal_diverge_ms"],
+                }
+                continue
+
+            raw, sr = _read_wav_pcm(wav_path)
+            dur_ms = int((len(raw) // 2) / sr * 1000)
+            if not grp:
+                rec = _write_audio_meta(
+                    wav_path,
+                    duration_ms=dur_ms,
+                    shared_prefix_group=None,
+                    prefix_end_ms=None,
+                    causal_diverge_ms=None,
+                    suffix_gap_ms=None,
+                )
+                meta[t.id] = {
+                    "wav": str(wav_path),
+                    "wav_sha256": rec["wav_sha256"],
+                    "duration_ms": dur_ms,
+                    "prefix_end_ms": None,
+                    "causal_diverge_ms": None,
+                }
+                continue
+
+            inferred_prefix_ms = _infer_prefix_ms_from_existing_group(grp, tasks)
+            if inferred_prefix_ms is None:
+                raise RuntimeError(
+                    f"Existing WAV {wav_path} is missing valid {audio_meta_path(wav_path).name} and "
+                    f"prefix_end_ms cannot be inferred from disk without cross-OS TTS drift. "
+                    f"Ship prompt.meta.json alongside prompt.wav or regenerate with build-audio --force."
+                )
+            causal_diverge_ms = inferred_prefix_ms + gap_ms
+            rec = _write_audio_meta(
+                wav_path,
+                duration_ms=dur_ms,
+                shared_prefix_group=grp,
+                prefix_end_ms=inferred_prefix_ms,
+                causal_diverge_ms=causal_diverge_ms,
+                suffix_gap_ms=gap_ms if suffix_text else None,
+            )
+            meta[t.id] = {
+                "wav": str(wav_path),
+                "wav_sha256": rec["wav_sha256"],
+                "duration_ms": dur_ms,
+                "prefix_end_ms": inferred_prefix_ms,
+                "causal_diverge_ms": causal_diverge_ms,
+            }
+            continue
 
         if grp:
             if grp not in prefix_cache:
                 prefix_cache[grp] = synth_pcm(aud["prefix_text"], t.data["language"])
             prefix_pcm = prefix_cache[grp]
             prefix_ms = int((len(prefix_pcm) // 2) / SR * 1000)
-            suffix_text = aud.get("suffix_text", "")
             if suffix_text:
-                gap_ms = int(aud.get("suffix_gap_ms", 250))
                 gap = silence_pcm(gap_ms)
                 suffix_pcm = synth_pcm(suffix_text, t.data["language"])
                 full_pcm = prefix_pcm + gap + suffix_pcm
@@ -134,24 +325,37 @@ def build_audio_for_tasks(tasks: list[TaskSpec], force: bool = False) -> dict[st
             if force or not wav_path.is_file():
                 dur_ms = write_wav(wav_path, full_pcm)
             else:
-                with wave.open(str(wav_path), "rb") as wf:
-                    raw = wf.readframes(wf.getnframes())
-                dur_ms = int((len(raw) // 2) / SR * 1000)
+                raw, sr = _read_wav_pcm(wav_path)
+                dur_ms = int((len(raw) // 2) / sr * 1000)
+            rec = _write_audio_meta(
+                wav_path,
+                duration_ms=dur_ms,
+                shared_prefix_group=grp,
+                prefix_end_ms=prefix_ms,
+                causal_diverge_ms=causal_diverge_ms,
+                suffix_gap_ms=gap_ms if suffix_text else None,
+            )
             meta[t.id] = {
                 "wav": str(wav_path),
+                "wav_sha256": rec["wav_sha256"],
                 "duration_ms": dur_ms,
                 "prefix_end_ms": prefix_ms,
                 "causal_diverge_ms": causal_diverge_ms,
             }
         else:
-            if force or not wav_path.is_file():
-                pcm = synth_pcm(aud["transcript"], t.data["language"], rising_tone=rising)
-                dur_ms = write_wav(wav_path, pcm)
-            else:
-                with wave.open(str(wav_path), "rb") as wf:
-                    dur_ms = int(wf.getnframes() / wf.getframerate() * 1000)
+            pcm = synth_pcm(aud["transcript"], t.data["language"], rising_tone=rising)
+            dur_ms = write_wav(wav_path, pcm)
+            rec = _write_audio_meta(
+                wav_path,
+                duration_ms=dur_ms,
+                shared_prefix_group=None,
+                prefix_end_ms=None,
+                causal_diverge_ms=None,
+                suffix_gap_ms=None,
+            )
             meta[t.id] = {
                 "wav": str(wav_path),
+                "wav_sha256": rec["wav_sha256"],
                 "duration_ms": dur_ms,
                 "prefix_end_ms": None,
                 "causal_diverge_ms": None,
@@ -165,11 +369,14 @@ def build_audio_for_tasks(tasks: list[TaskSpec], force: bool = False) -> dict[st
     for grp, members in grouped.items():
         if len(members) < 2:
             continue
-        raws = []
-        for m in members:
-            with wave.open(str(m.audio_wav), "rb") as wf:
-                raws.append(wf.readframes(wf.getnframes()))
-        prefix_len = min(len(prefix_cache[grp]), *(len(r) for r in raws))
+        raws = [_read_wav_pcm(m.audio_wav)[0] for m in members]
+        if grp in prefix_cache:
+            prefix_bytes = len(prefix_cache[grp])
+        else:
+            prefix_ms_ref = meta[members[0].id]["prefix_end_ms"]
+            assert prefix_ms_ref is not None
+            prefix_bytes = int(prefix_ms_ref / 1000.0 * SR) * 2
+        prefix_len = min(prefix_bytes, *(len(r) for r in raws))
         ref = raws[0][:prefix_len]
         for m, r in zip(members[1:], raws[1:]):
             if r[:prefix_len] != ref:

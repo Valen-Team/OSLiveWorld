@@ -1,4 +1,4 @@
-"""OSLiveWorld v1 CLI: list, validate, build-audio, and run."""
+"""OSLiveWorld v1 CLI: list, validate, build-audio, run, and compare."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from osliveworld.audio import build_audio_for_tasks
 from osliveworld.env import make_env
 from osliveworld.runner import run_benchmark
 from osliveworld.schema import TASKS_ROOT, discover_tasks, validate_tasks
+from osliveworld.scoring import compare_reports
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,12 +21,15 @@ def main(argv: list[str] | None = None) -> int:
 
     p_list = sub.add_parser("list", help="List available benchmark tasks")
     p_list.add_argument("--track", default=None)
+    p_list.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
 
     p_val = sub.add_parser("validate", help="Validate all task specs against v1 JSON schema & invariants")
     p_val.add_argument("--track", default=None)
+    p_val.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
 
     p_aud = sub.add_parser("build-audio", help="Synthesize deterministic 16kHz PCM audio fixtures")
     p_aud.add_argument("--track", default=None)
+    p_aud.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
     p_aud.add_argument("--force", action="store_true")
 
     p_run = sub.add_parser("run", help="Run benchmark evaluation")
@@ -44,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
     )
     p_run.add_argument("--track", default=None)
+    p_run.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
     p_run.add_argument("--task-id", default=None)
     p_run.add_argument("--base-url", default=None)
     p_run.add_argument("--model", default=None)
@@ -66,12 +71,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_run.add_argument("--out", type=Path, default=None)
 
+    p_cmp = sub.add_parser("compare", help="Compare two benchmark report JSONs on strictly paired episodes")
+    p_cmp.add_argument("baseline", type=Path, help="Baseline report JSON")
+    p_cmp.add_argument("candidate", type=Path, help="Candidate report JSON")
+    p_cmp.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
+
     args = ap.parse_args(argv)
-    tasks = discover_tasks(TASKS_ROOT, track=getattr(args, "track", None))
+
+    if args.cmd == "compare":
+        base = json.loads(args.baseline.read_text(encoding="utf-8"))
+        cand = json.loads(args.candidate.read_text(encoding="utf-8"))
+        res = compare_reports(base, cand, split=args.split)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    tasks = discover_tasks(
+        TASKS_ROOT,
+        track=getattr(args, "track", None),
+        split=getattr(args, "split", None),
+    )
 
     if args.cmd == "list":
         for t in tasks:
-            print(f"{t.id:32s} | {t.track:22s} | {t.app:14s} | {t.data['language']} | {t.data['expected']['outcome']}")
+            print(
+                f"{t.id:32s} | {t.split:13s} | {t.track:22s} | {t.app:14s} | "
+                f"{t.data['language']} | {t.data['expected']['outcome']}"
+            )
         print(f"\nTotal: {len(tasks)} tasks")
         return 0
 
