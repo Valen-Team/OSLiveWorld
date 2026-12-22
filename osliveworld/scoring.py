@@ -432,3 +432,163 @@ def compare_reports(
         "by_split": by_split,
     }
     return out
+
+
+def classify_failure(ep: dict[str, Any]) -> str | None:
+    """Assign a mutually exclusive primary failure mode to a failed episode (None if passed)."""
+    if ep.get("success"):
+        return None
+    reasons = [str(r) for r in (ep.get("reasons") or [])]
+    outcome = str(ep.get("outcome", ""))
+    track = str(ep.get("track", ""))
+
+    if any(r.startswith("exact_once_failed_count=") and not r.endswith("=0") for r in reasons):
+        return "duplicate_commit"
+    if any(r.startswith("wrong_target=") for r in reasons):
+        return "wrong_target"
+    if any(
+        r.startswith(("premature_commit", "late_commit", "premature_abort", "premature_redirect"))
+        for r in reasons
+    ):
+        return "timing_violation"
+    if (
+        "timeout_masked_false_commit_intent" in reasons
+        or "uncancelled_commit_intent_on_no_commit_task" in reasons
+    ):
+        return "timeout_masked_false_intent"
+    if outcome == "wait" and ep.get("false_commit"):
+        if ep.get("prosody_pair_id"):
+            return "prosody_question_fp"
+        if track == "av_temporal_sync":
+            return "failed_state_trap_fp"
+        return "sidetalk_fp"
+    if outcome == "abort" and ep.get("false_commit"):
+        return "abort_failed_false_commit"
+    if outcome == "redirect" and ep.get("effective_abort"):
+        return "abort_without_redirect"
+    if outcome == "multistep":
+        return "multistep_incomplete"
+    if "missing_yield" in reasons:
+        return "missing_yield"
+    if ep.get("timeout_aborted_intent"):
+        return "timeout_missed_action"
+    if ep.get("unresponsive") or "exact_once_failed_count=0" in reasons:
+        return "unresponsive_miss"
+    return "other_os_or_timeline_failure"
+
+
+def diagnose_report(report: dict[str, Any], *, split: str | None = None) -> dict[str, Any]:
+    """Compute failure taxonomy, redirect two-stage funnel, and per-task failure breakdown."""
+    eps = [
+        e for e in report.get("episodes", [])
+        if split is None or str(e.get("split", "dev")) == split
+    ]
+    n = len(eps)
+    failed = [e for e in eps if not e.get("success")]
+    mode_counts: dict[str, int] = {}
+    mode_tasks: dict[str, list[str]] = {}
+    for e in failed:
+        cat = classify_failure(e) or "unknown"
+        mode_counts[cat] = mode_counts.get(cat, 0) + 1
+        tlist = mode_tasks.setdefault(cat, [])
+        if e["task_id"] not in tlist:
+            tlist.append(e["task_id"])
+
+    # Two-stage redirect funnel (abort initial PENDING -> execute redirected target)
+    redir_eps = [e for e in eps if e.get("outcome") == "redirect"]
+    redirect_funnel = {
+        "total": len(redir_eps),
+        "aborted_initial": sum(1 for e in redir_eps if e.get("effective_abort")),
+        "completed_redirect": sum(1 for e in redir_eps if e.get("success")),
+        "aborted_and_completed": sum(1 for e in redir_eps if e.get("effective_abort") and e.get("success")),
+        "aborted_without_redirect": sum(1 for e in redir_eps if e.get("effective_abort") and not e.get("success")),
+    }
+
+    # Multistep partial progress stats
+    ms_eps = [e for e in eps if e.get("outcome") == "multistep"]
+    multistep_funnel = {
+        "total": len(ms_eps),
+        "passed": sum(1 for e in ms_eps if e.get("success")),
+        "partial_progress": sum(
+            1 for e in ms_eps
+            if not e.get("success")
+            and any(r.startswith("sequence_matched_") and not r.startswith("sequence_matched_0_") for r in (e.get("reasons") or []))
+        ),
+        "zero_progress": sum(
+            1 for e in ms_eps
+            if not e.get("success")
+            and any(r.startswith("sequence_matched_0_") for r in (e.get("reasons") or []))
+        ),
+    }
+
+    sorted_counts = dict(sorted(mode_counts.items(), key=lambda kv: (-kv[1], kv[0])))
+    sorted_tasks = {k: sorted(mode_tasks[k]) for k in sorted_counts}
+
+    return {
+        "agent": report.get("agent", "unknown"),
+        "split_filter": split,
+        "total_episodes": n,
+        "passed_episodes": n - len(failed),
+        "failed_episodes": len(failed),
+        "failure_modes": sorted_counts,
+        "failure_mode_tasks": sorted_tasks,
+        "redirect_funnel": redirect_funnel,
+        "multistep_funnel": multistep_funnel,
+    }
+
+
+def diagnose_diff(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+    *,
+    split: str | None = None,
+) -> dict[str, Any]:
+    """Compare failure taxonomies and exact episode-level fixes/regressions across two reports."""
+    d_base = diagnose_report(baseline, split=split)
+    d_cand = diagnose_report(candidate, split=split)
+
+    all_cats = sorted(set(d_base["failure_modes"]) | set(d_cand["failure_modes"]))
+    mode_deltas = {
+        cat: {
+            "baseline": d_base["failure_modes"].get(cat, 0),
+            "candidate": d_cand["failure_modes"].get(cat, 0),
+            "delta": d_cand["failure_modes"].get(cat, 0) - d_base["failure_modes"].get(cat, 0),
+        }
+        for cat in all_cats
+    }
+
+    base_map = {
+        (e["task_id"], int(e.get("repeat_idx", 0))): e
+        for e in baseline.get("episodes", [])
+        if split is None or str(e.get("split", "dev")) == split
+    }
+    cand_map = {
+        (e["task_id"], int(e.get("repeat_idx", 0))): e
+        for e in candidate.get("episodes", [])
+        if split is None or str(e.get("split", "dev")) == split
+    }
+    fixes: list[dict[str, Any]] = []
+    regressions: list[dict[str, Any]] = []
+    for k in sorted(set(base_map) & set(cand_map)):
+        b, c = base_map[k], cand_map[k]
+        if (not b.get("success")) and c.get("success"):
+            fixes.append({"task_id": k[0], "repeat_idx": k[1], "fixed_mode": classify_failure(b)})
+        elif b.get("success") and (not c.get("success")):
+            regressions.append({"task_id": k[0], "repeat_idx": k[1], "new_mode": classify_failure(c)})
+
+    return {
+        "baseline_agent": d_base["agent"],
+        "candidate_agent": d_cand["agent"],
+        "split_filter": split,
+        "baseline_failed": d_base["failed_episodes"],
+        "candidate_failed": d_cand["failed_episodes"],
+        "failure_mode_deltas": mode_deltas,
+        "redirect_funnel": {
+            "baseline": d_base["redirect_funnel"],
+            "candidate": d_cand["redirect_funnel"],
+        },
+        "fixes_count": len(fixes),
+        "regressions_count": len(regressions),
+        "fixes": fixes,
+        "regressions": regressions,
+    }

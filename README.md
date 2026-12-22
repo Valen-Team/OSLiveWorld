@@ -75,19 +75,24 @@ GEMINI_API_KEY=... python3 -m osliveworld run \
   --out runs/gemini_live_helium.json
 ```
 
-### 5. Compare two models on strictly paired episodes
+### 5. Compare two models and diagnose failure modes
 
 ```bash
+# Strictly paired success and commit-lag comparison
 python3 -m osliveworld compare runs/baseline.json runs/candidate.json
 python3 -m osliveworld compare runs/baseline.json runs/candidate.json --split blind_holdout
+
+# Automated failure taxonomy, two-stage redirect funnel, and regression diff
+python3 -m osliveworld diagnose runs/candidate.json
+python3 -m osliveworld diagnose runs/baseline.json --vs runs/candidate.json --split blind_holdout
 ```
 
-## Contributing New Tasks
+## Documentation & Baselines
 
-1. Create `tasks/<track>/<task_id>/task.yaml` conforming to `schema/task.schema.json`.
-2. Optionally place a 16kHz mono 16-bit PCM human recording at `tasks/<track>/<task_id>/audio/prompt.wav` (recommended for `prosody_and_noise` pairs).
-3. Verify with `python3 -m osliveworld validate && python3 -m pytest -q`.
+- **Technical Specification**: [docs/SPEC.md](docs/SPEC.md) — causal 500 ms timeline, two-tier state machine, cross-OS audio metadata determinism, and metric definitions.
+- **Reference Baseline Analysis**: [docs/BASELINES.md](docs/BASELINES.md) — held-out results across `dev` (24 tasks) and `blind_holdout` (12 tasks), strictly paired latency analysis, and failure-mode diagnostics.
+- **Contributing Guide**: [CONTRIBUTING.md](CONTRIBUTING.md) — community task authoring workflow, YAML template, and PR verification checklist.
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE)

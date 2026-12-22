@@ -1,0 +1,38 @@
+name: OSLiveWorld CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Validate task specs and cross-task invariants
+        run: python -m osliveworld validate
+
+      - name: Build deterministic 16kHz PCM fixtures and SHA-256 metadata
+        run: python -m osliveworld build-audio
+
+      - name: Run full causal protocol & benchmark regression tests
+        run: python -m pytest -v
+
+      - name: Verify Oracle 100% pass across dev and blind_holdout splits
+        run: |
+          python -m osliveworld run --backend local --agent scripted_oracle --out /tmp/ci_oracle.json
+          python -m osliveworld diagnose /tmp/ci_oracle.json

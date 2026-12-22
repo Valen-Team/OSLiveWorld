@@ -12,7 +12,7 @@ from osliveworld.audio import build_audio_for_tasks
 from osliveworld.env import make_env
 from osliveworld.runner import run_benchmark
 from osliveworld.schema import TASKS_ROOT, discover_tasks, validate_tasks
-from osliveworld.scoring import compare_reports
+from osliveworld.scoring import compare_reports, diagnose_diff, diagnose_report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,12 +76,27 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("candidate", type=Path, help="Candidate report JSON")
     p_cmp.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
 
+    p_diag = sub.add_parser("diagnose", help="Break down failure taxonomy, redirect funnel, or diff against a candidate report")
+    p_diag.add_argument("report", type=Path, help="Benchmark report JSON (or baseline when --vs is given)")
+    p_diag.add_argument("--vs", type=Path, default=None, help="Optional candidate report JSON for regression/fix diff")
+    p_diag.add_argument("--split", choices=["dev", "blind_holdout"], default=None)
+
     args = ap.parse_args(argv)
 
     if args.cmd == "compare":
         base = json.loads(args.baseline.read_text(encoding="utf-8"))
         cand = json.loads(args.candidate.read_text(encoding="utf-8"))
         res = compare_reports(base, cand, split=args.split)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "diagnose":
+        rep = json.loads(args.report.read_text(encoding="utf-8"))
+        if args.vs is not None:
+            cand = json.loads(args.vs.read_text(encoding="utf-8"))
+            res = diagnose_diff(rep, cand, split=args.split)
+        else:
+            res = diagnose_report(rep, split=args.split)
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0
 

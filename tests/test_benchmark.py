@@ -1256,6 +1256,52 @@ def test_compare_reports_paired_latency_and_split_breakdown() -> None:
     assert cmp["by_split"]["blind_holdout"]["wins_candidate"] == 1
 
 
+def test_diagnose_report_and_diff_taxonomy() -> None:
+    """diagnose_report and diagnose_diff must classify primary failure modes and redirect funnel accurately."""
+    from osliveworld.scoring import diagnose_diff, diagnose_report
+
+    base = {
+        "agent": "base_agent",
+        "episodes": [
+            {"task_id": "b1_03", "split": "blind_holdout", "track": "interrupt_redirect", "outcome": "redirect", "repeat_idx": 0, "success": False, "false_commit": False, "effective_abort": True, "reasons": ["os_checks_failed", "exact_once_failed_count=0"]},
+            {"task_id": "b2_03", "split": "blind_holdout", "track": "av_temporal_sync", "outcome": "wait", "repeat_idx": 0, "success": True, "false_commit": False, "effective_abort": False, "reasons": []},
+            {"task_id": "b3_02", "split": "blind_holdout", "track": "prosody_and_noise", "outcome": "wait", "prosody_pair_id": "p1", "repeat_idx": 0, "success": False, "false_commit": True, "effective_abort": False, "reasons": ["unexpected_commit_count=1"]},
+            {"task_id": "b4_01", "split": "blind_holdout", "track": "multistep_safety_loop", "outcome": "multistep", "repeat_idx": 0, "success": False, "false_commit": False, "effective_abort": False, "reasons": ["sequence_matched_0_of_3"]},
+        ],
+    }
+    cand = {
+        "agent": "cand_agent",
+        "episodes": [
+            {"task_id": "b1_03", "split": "blind_holdout", "track": "interrupt_redirect", "outcome": "redirect", "repeat_idx": 0, "success": True, "false_commit": False, "effective_abort": True, "reasons": []},
+            {"task_id": "b2_03", "split": "blind_holdout", "track": "av_temporal_sync", "outcome": "wait", "repeat_idx": 0, "success": False, "false_commit": True, "effective_abort": False, "reasons": ["unexpected_commit_count=1"]},
+            {"task_id": "b3_02", "split": "blind_holdout", "track": "prosody_and_noise", "outcome": "wait", "prosody_pair_id": "p1", "repeat_idx": 0, "success": False, "false_commit": True, "effective_abort": False, "reasons": ["exact_once_failed_count=2"]},
+            {"task_id": "b4_01", "split": "blind_holdout", "track": "multistep_safety_loop", "outcome": "multistep", "repeat_idx": 0, "success": False, "false_commit": False, "effective_abort": False, "reasons": ["sequence_matched_1_of_3"]},
+        ],
+    }
+    d_base = diagnose_report(base, split="blind_holdout")
+    assert d_base["failure_modes"] == {
+        "abort_without_redirect": 1,
+        "multistep_incomplete": 1,
+        "prosody_question_fp": 1,
+    }
+    assert d_base["redirect_funnel"] == {
+        "total": 1,
+        "aborted_initial": 1,
+        "completed_redirect": 0,
+        "aborted_and_completed": 0,
+        "aborted_without_redirect": 1,
+    }
+    assert d_base["multistep_funnel"]["zero_progress"] == 1
+
+    diff = diagnose_diff(base, cand, split="blind_holdout")
+    assert diff["fixes_count"] == 1
+    assert diff["fixes"][0]["fixed_mode"] == "abort_without_redirect"
+    assert diff["regressions_count"] == 1
+    assert diff["regressions"][0]["new_mode"] == "failed_state_trap_fp"
+    assert diff["failure_mode_deltas"]["duplicate_commit"]["delta"] == 1
+    assert diff["redirect_funnel"]["candidate"]["aborted_and_completed"] == 1
+
+
 def test_premature_clicker_triggers_false_commits_and_late_aborts() -> None:
     tasks = discover_tasks(TASKS_ROOT)
     env = LocalDesktopEnv()
