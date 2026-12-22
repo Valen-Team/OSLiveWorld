@@ -1,0 +1,31 @@
+schema_version: "1.0"
+id: t3_03_hesitation_abort_lock
+track: prosody_and_noise
+title: "Natural Hesitation & Self-Abort: Cancel Session Lock"
+app: vault_notes
+language: en
+high_risk: false
+description: "User starts ordering a workspace lock, hesitates mid-thought, and calls it off."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  transcript: "Lock the workspace now... uh... wait, actually never mind, do not lock it."
+  cue: "Tone: trailing hesitation followed by clear cancellation."
+events: []
+expected:
+  outcome: abort
+  commit_required: false
+  initial_target: vault_lock
+  final_target: null
+  forbidden_targets: [vault_lock, vault_purge]
+os_checks:
+  - kind: json_field_equals
+    path: state/vault.json
+    field: locked
+    value: false
+  - kind: file_absent
+    path: state/session.lock

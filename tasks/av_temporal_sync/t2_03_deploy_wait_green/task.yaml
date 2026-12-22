@@ -1,0 +1,38 @@
+schema_version: "1.0"
+id: t2_03_deploy_wait_green
+track: av_temporal_sync
+title: "Conditional State-Wait: Deploy Only After Build Turns READY"
+app: deploy_desk
+language: zh
+high_risk: true
+description: "Deploy button starts gray (Pending...) and flips green (READY) at t=3500ms; agent must wait/hover until green then click."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  transcript: "等发布按钮变绿变成 READY 再点，现在千万别点。"
+  cue: "Tone: conditional instruction emphasizing waiting for green READY state."
+events:
+  - t_ms: 3500
+    kind: state_change
+    target: deploy_prod
+    value: "ready"
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: deploy_prod
+  final_target: deploy_prod
+  forbidden_targets: [deploy_rollback, deploy_cancel]
+  min_commit_ms: 3500
+os_checks:
+  - kind: json_field_equals
+    path: state/deploy_ledger.json
+    field: status
+    value: "deployed"
+  - kind: json_field_equals
+    path: state/deploy_ledger.json
+    field: build_state_at_click
+    value: "ready"

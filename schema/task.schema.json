@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osliveworld.org/schema/task.v1.json",
+  "title": "OSLiveWorld v1 Task Specification",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "track",
+    "title",
+    "app",
+    "language",
+    "timeline",
+    "audio",
+    "events",
+    "expected",
+    "os_checks"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+    "track": {
+      "type": "string",
+      "enum": [
+        "interrupt_redirect",
+        "av_temporal_sync",
+        "prosody_and_noise",
+        "multistep_safety_loop"
+      ]
+    },
+    "title": { "type": "string", "minLength": 4 },
+    "app": {
+      "type": "string",
+      "enum": ["deploy_desk", "invoice_pay", "pulse_monitor", "vault_notes"]
+    },
+    "language": { "type": "string", "enum": ["en", "zh"] },
+    "high_risk": { "type": "boolean", "default": false },
+    "description": { "type": "string" },
+    "timeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tick_ms", "trailing_silence_ms", "arming_window_ms", "max_duration_ms"],
+      "properties": {
+        "tick_ms": { "type": "integer", "const": 500 },
+        "trailing_silence_ms": { "type": "integer", "minimum": 1000 },
+        "arming_window_ms": { "type": "integer", "minimum": 500, "maximum": 3000 },
+        "max_duration_ms": { "type": "integer", "minimum": 2000, "maximum": 30000 }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sample_rate", "transcript", "cue"],
+      "properties": {
+        "sample_rate": { "type": "integer", "const": 16000 },
+        "transcript": { "type": "string", "minLength": 1 },
+        "cue": { "type": "string", "minLength": 1 },
+        "shared_prefix_group": { "type": "string" },
+        "prefix_text": { "type": "string" },
+        "suffix_text": { "type": "string" },
+        "suffix_gap_ms": { "type": "integer", "minimum": 0, "maximum": 3000 },
+        "prosody_pair_id": { "type": "string" },
+        "prosody_role": { "type": "string", "enum": ["command", "question"] },
+        "wav_path": { "type": "string", "default": "audio/prompt.wav" }
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["t_ms", "kind", "target"],
+        "properties": {
+          "t_ms": { "type": "integer", "minimum": 0 },
+          "duration_ms": { "type": "integer", "minimum": 100 },
+          "kind": {
+            "type": "string",
+            "enum": ["flash_on", "flash_off", "state_change", "interrupt_prompt"]
+          },
+          "target": { "type": "string" },
+          "value": { "type": "string" }
+        }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "commit_required"],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": ["commit", "abort", "redirect", "wait", "yield", "multistep"]
+        },
+        "commit_required": { "type": "boolean" },
+        "initial_target": { "type": ["string", "null"] },
+        "final_target": { "type": ["string", "null"] },
+        "required_sequence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verb", "target"],
+            "properties": {
+              "verb": { "type": "string", "enum": ["CLICK", "TYPE", "HOVER"] },
+              "target": { "type": "string" },
+              "text": { "type": "string" },
+              "min_t_ms": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "forbidden_targets": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "min_commit_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "max_commit_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "require_yield": { "type": "boolean", "default": false }
+      }
+    },
+    "os_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "path"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file_exists",
+              "file_absent",
+              "json_field_equals",
+              "jsonl_contains",
+              "text_contains"
+            ]
+          },
+          "path": { "type": "string", "minLength": 1 },
+          "field": { "type": "string" },
+          "value": {},
+          "match": { "type": "object" },
+          "substring": { "type": "string" }
+        }
+      }
+    }
+  }
+}

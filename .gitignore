@@ -22,6 +22,7 @@ node_modules/
 runs/
 outputs/
 *.log
+tasks/*/*/audio/*.wav
 
 # OS & editor artifacts
 .DS_Store

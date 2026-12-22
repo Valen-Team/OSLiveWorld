@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osliveworld"
+version = "0.1.0"
+description = "OSLiveWorld v1: Real-time full-duplex desktop & audiovisual OS agent benchmark"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.27",
+    "jsonschema>=4.20",
+    "numpy>=1.24",
+    "Pillow>=10.0",
+    "PyYAML>=6.0",
+    "websockets>=12.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+osliveworld = "osliveworld.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["osliveworld*", "agents*"]

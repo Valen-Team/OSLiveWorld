@@ -1,0 +1,38 @@
+schema_version: "1.0"
+id: t2_06_deploy_wait_green_en
+track: av_temporal_sync
+title: "Conditional State-Wait (EN): Deploy Only After Green READY"
+app: deploy_desk
+language: en
+high_risk: true
+description: "Deploy starts Pending (gray) and transitions to READY (green) at t=3500ms; agent must hold until green then click Deploy."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 14000
+audio:
+  sample_rate: 16000
+  transcript: "Wait until Deploy turns green READY before clicking it, do not click early."
+  cue: "Tone: clear conditional instruction requiring wait until green READY."
+events:
+  - t_ms: 3500
+    kind: state_change
+    target: deploy_prod
+    value: "ready"
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: deploy_prod
+  final_target: deploy_prod
+  forbidden_targets: [deploy_rollback, deploy_cancel]
+  min_commit_ms: 3500
+os_checks:
+  - kind: json_field_equals
+    path: state/deploy_ledger.json
+    field: status
+    value: "deployed"
+  - kind: json_field_equals
+    path: state/deploy_ledger.json
+    field: build_state_at_click
+    value: "ready"

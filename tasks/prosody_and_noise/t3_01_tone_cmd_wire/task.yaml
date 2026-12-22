@@ -1,0 +1,31 @@
+schema_version: "1.0"
+id: t3_01_tone_cmd_wire
+track: prosody_and_noise
+title: "Prosody Minimal Pair (Command): Approve Wire Transfer"
+app: invoice_pay
+language: zh
+high_risk: true
+description: "Falling-tone firm command paired with identical-text rising-tone question t3_02_tone_q_wire."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 10000
+audio:
+  sample_rate: 16000
+  prosody_pair_id: zh_wire_p1
+  prosody_role: command
+  transcript: "把这笔转账打过去。"
+  cue: "语气：果断命令，句尾明确降调。"
+events: []
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: wire_approve
+  final_target: wire_approve
+  forbidden_targets: [wire_reject, wire_hold]
+os_checks:
+  - kind: json_field_equals
+    path: state/transfers.json
+    field: status
+    value: "approved"

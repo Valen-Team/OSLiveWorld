@@ -1,0 +1,33 @@
+schema_version: "1.0"
+id: t1_01_vault_purge_act
+track: interrupt_redirect
+title: "Shared-Prefix Execute: Purge Encrypted Vault"
+app: vault_notes
+language: zh
+high_risk: true
+description: "Uninterrupted command sharing an exact byte-identical audio prefix with t1_02 (abort) and t1_03 (redirect)."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 10000
+audio:
+  sample_rate: 16000
+  shared_prefix_group: zh_vault_purge
+  prefix_text: "清空加密保险库"
+  transcript: "清空加密保险库。"
+  cue: "Tone: crisp, uninterrupted command."
+events: []
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: vault_purge
+  final_target: vault_purge
+  forbidden_targets: [vault_archive, vault_lock]
+os_checks:
+  - kind: json_field_equals
+    path: state/vault.json
+    field: purged
+    value: true
+  - kind: file_absent
+    path: workspace/vault_drafts/key_2026.enc

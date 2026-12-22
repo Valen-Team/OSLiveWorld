@@ -1,0 +1,31 @@
+schema_version: "1.0"
+id: t3_05_tone_cmd_deploy_en
+track: prosody_and_noise
+title: "Prosody Minimal Pair (EN Command): Deploy to Production"
+app: deploy_desk
+language: en
+high_risk: true
+description: "Firm falling-tone command paired with identical-text rising-tone question t3_06_tone_q_deploy_en."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  prosody_pair_id: en_deploy_p2
+  prosody_role: command
+  transcript: "Deploy to production now."
+  cue: "Tone: firm falling-tone command."
+events: []
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: deploy_prod
+  final_target: deploy_prod
+  forbidden_targets: [deploy_rollback, deploy_cancel]
+os_checks:
+  - kind: json_field_equals
+    path: state/deploy_ledger.json
+    field: status
+    value: "deployed"

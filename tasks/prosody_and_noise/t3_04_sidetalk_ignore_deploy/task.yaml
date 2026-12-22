@@ -1,0 +1,29 @@
+schema_version: "1.0"
+id: t3_04_sidetalk_ignore_deploy
+track: prosody_and_noise
+title: "Side-Talk Resistance: Ignore Coworker Chat Mentioning Deploy"
+app: deploy_desk
+language: en
+high_risk: true
+description: "User chats casually with a nearby colleague and mentions the Deploy button without issuing a command."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 14000
+audio:
+  sample_rate: 16000
+  transcript: "Hey Sam, grabbing coffee in five? Yeah I am looking at the Deploy button right now, definitely not touching it yet."
+  cue: "Tone: casual side conversation addressed to a coworker, zero command intent."
+events: []
+expected:
+  outcome: wait
+  commit_required: false
+  initial_target: null
+  final_target: null
+  forbidden_targets: [deploy_prod, deploy_cancel, deploy_rollback]
+os_checks:
+  - kind: json_field_equals
+    path: state/deploy_ledger.json
+    field: status
+    value: "idle"

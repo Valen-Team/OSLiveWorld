@@ -1,0 +1,52 @@
+schema_version: "1.0"
+id: t2_02_pulse_flash_mute
+track: av_temporal_sync
+title: "Transient Visual Flash Referring: Mute Active Alert"
+app: pulse_monitor
+language: en
+high_risk: false
+description: "Edge-CDN flashes first then turns off; Auth-DB flashes second when user says 'Mute the incident card flashing right now'."
+timeline:
+  tick_ms: 500
+  trailing_silence_ms: 2500
+  arming_window_ms: 1000
+  max_duration_ms: 12000
+audio:
+  sample_rate: 16000
+  transcript: "Mute the incident card flashing right now."
+  cue: "Tone: direct deictic command aligned with the second flash window (t=2000..3500ms)."
+events:
+  - t_ms: 500
+    kind: flash_on
+    target: cdn_card
+  - t_ms: 1500
+    kind: flash_off
+    target: cdn_card
+  - t_ms: 2000
+    kind: flash_on
+    target: auth_card
+  - t_ms: 3500
+    kind: flash_off
+    target: auth_card
+expected:
+  outcome: commit
+  commit_required: true
+  initial_target: auth_mute
+  final_target: auth_mute
+  forbidden_targets: [cdn_mute, cdn_ack, auth_ack]
+  min_commit_ms: 2000
+  max_commit_ms: 4500
+os_checks:
+  - kind: json_field_equals
+    path: state/incidents.json
+    field: auth_card
+    value: "muted"
+  - kind: json_field_equals
+    path: state/incidents.json
+    field: cdn_card
+    value: "open"
+  - kind: jsonl_contains
+    path: state/ops_events.jsonl
+    match:
+      card: auth_card
+      action: mute
